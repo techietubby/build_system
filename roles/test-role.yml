@@ -1,0 +1,6 @@
+---
+- name: Dynamically load secrets
+  ansible.builtin.include_vars:
+    file: ./vault.yml
+    # name: vault ## Puts vars inside of a vault dictionary
+

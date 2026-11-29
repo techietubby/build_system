@@ -1,0 +1,9 @@
+---
+- name: Keys | Install authorized_keys
+  ansible.authorized_key:
+    user: root
+    state: present
+    key: "{{ lookup('file', 'files'/{{ item}}') }}"
+  loop: "{{ public_keys }}"
+...
+

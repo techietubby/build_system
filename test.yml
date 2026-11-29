@@ -1,0 +1,10 @@
+---
+- name: test
+  hosts: localhost
+  vars_files:
+    ./vault.yml
+  tasks:
+
+  - name: Use a secret variable
+    ansible.builtin.debug:
+      var: my_secret

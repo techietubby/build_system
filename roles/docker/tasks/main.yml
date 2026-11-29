@@ -1,0 +1,9 @@
+---
+- block:
+
+  - name: Docker | Remove Podman
+    ansible.builtin.dnf:
+      name: podman
+      state: absent
+
+

@@ -1,0 +1,6 @@
+[user]
+	name = Andrew Cowan
+	email = andrew.cowan@persephone.biz
+	signingkey = /root/.ssh/id_rsa.pub
+[gpg]
+	format = ssh

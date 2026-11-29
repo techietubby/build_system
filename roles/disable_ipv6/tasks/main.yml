@@ -1,0 +1,9 @@
+---
+- name: Disable IPv6 in /etc/sysctl.d/97-no-ipv6.conf
+  ansible.builtin.blockinfile:
+    path: /etc/sysctl.d/97-no-ipv6.conf
+    block: |
+           net.ipv6.conf.all.disable_ipv6 = 1
+           net.ipv6.conf.default.disable_ipv6 = 1
+    create: true
+...

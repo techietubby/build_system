@@ -1,0 +1,8 @@
+---
+ansible_host: xeon.persephone.online
+system_timezone: Europe/Amsterdam
+enable_epel: true
+enable_plus: true
+
+harden_network: true
+harden_system: true

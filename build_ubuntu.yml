@@ -1,0 +1,308 @@
+---
+- name: Build a Debian family server
+  gather_facts: true
+  hosts: localhost
+  tasks:
+
+  - name: Display current working directory
+    ansible.builtin.debug:
+      var: playbook_dir
+
+  - name: Ensure playbook_base_dir is set in group_vars/all/defaults.yml
+    ansible.builtin.fail:
+    when: playbook_base_dir is not defined
+
+  - name: Get current working directory
+    ansible.builtin.command: pwd
+    register: working_dir 
+
+  - name: Display current working directory
+    ansible.builtin.debug:
+      var: working_dir.stdout
+
+  - name: Display Ansible hostname
+    ansible.builtin.debug:
+      var: ansible_hostname
+
+  - name: Display inventory hostname
+    ansible.builtin.debug:
+      var: inventory_hostname
+
+  - name: stat
+    ansible.builtin.stat:
+      path: "{{ playbook_base_dir }}/host_vars/{{ ansible_hostname }}/options.yml"
+    register: result
+
+  - name: Confirm host_vars/{{ ansible_hostname }}/options.yml exists
+    ansible.builtin.fail:
+      msg: FATAL ERROR - {{ playbook_base_dir }}/host_vars/{{ ansible_hostname }}/options.yml not found!
+    when: not result.stat.exists
+
+  - name: Get installed collections
+    delegate_to: localhost
+    run_once: true
+    ansible.builtin.command:
+      cmd: ansible-galaxy collection list --format json
+    environment:
+      ANSIBLE_COLLECTIONS_PATH: "/home/ansible/.ansible/collections/ansible_collections:/usr/share/ansible/collections"
+    register: galaxy_output
+    changed_when: false
+    check_mode: false  # <-- Forces this task to run even during --check
+
+  - ansible.builtin.debug:
+      var: galaxy_output
+
+  - name: Set collection fact list
+    ansible.builtin.set_fact:
+      installed_collections: >-
+        {% set collections = [] %}
+        {% for path, contents in (galaxy_output.stdout | from_json).items() %}
+          {% if contents is mapping %}
+            {% for collection_name in contents.keys() %}
+              {% if collection_name not in collections %}
+                {{ collections.append(collection_name) }}
+              {% endif %}
+            {% endfor %}
+          {% endif %}
+        {% endfor %}
+        {{ collections }}
+
+  - ansible.builtin.debug:
+      var: installed_collections
+
+  - name: Verify required Ansible Collections are installed
+    ansible.builtin.assert:
+      that:
+        - item in installed_collections
+      fail_msg: "Required collection '{{ item }}' is missing!"
+      success_msg: "Collection '{{ item }}' is installed."
+    loop:
+      - ansible.posix
+      - community.docker
+      - community.general
+      - community.mysql
+      - containers.podman
+
+- name: Configure a Debian family Linux system 
+  hosts: "{{ myhostname }}"
+  become_method: sudo
+  become: true
+  gather_facts: true
+
+  vars:
+    timezone: Europe/Amsterdam
+
+  vars_files:
+    - "{{ playbook_base_dir }}/vault.yml"
+  
+  pre_tasks:
+
+  - name: Pre | Fail if not a Debian family system
+    ansible.builtin.fail:
+      msg: Only Debian family systems are supported.
+    when: ansible_os_family != "Debian"
+
+  - name: Pre | Configure /etc/default/grub for text console
+    ansible.builtin.blockinfile:
+      path: /etc/default/grub
+      backup: no
+      block |
+        GRUB_CMDLINE_LINUX_DEFAULT="console=tty0 console=ttyS0"
+        GRUB_TERMINAL="serial console"
+
+  - name: Pre | Update grubby
+    ansible.builtin.command: grubby --update-kernel=ALL --args="console=ttyS0"
+
+  - ansible.builtin.stat:
+      path: /sys/firmware/efi/efivars/
+    register: grub_efi
+  
+  - name: Pre | Update bootloader
+    ansdible.builtin.command: /usr/sbin/grub2-mkconfig -o /boot/grub2/grub.cfg
+    when: grub_efi.stat.exists = False
+
+  - name: Pre | Update EFI bootloader
+    ansdible.builtin.command: /usr/sbin/grub2-mkconfig -o /boot/efi/EFI/redhat/grub.cfg
+    when: grub_efi.stat.exists = True
+
+  - name: Pre | Update grubby (Enable auditd)
+    ansible.builtin.command: grubby --update-kernel ALL --args 'audit=1'
+
+  - name: Pre | Update grubby (Set audit backlog limit to 8192)
+    ansible.builtin.command: grubby --update-kernel ALL --args 'audit_backlog_limit=8192'
+
+  - name: Pre | Enable ttyS0.service
+    ansbile.builtin.systemd_service:
+      name: serial-getty@ttyS0.service
+      state: started
+      enabled: true
+
+  - name: Pre | Install RNG tools
+    ansible.builtin.dnf:
+      name: rng-tools
+      state: latest
+
+  - name: Pre | Enable RNGD service
+    ansbile.builtin.systemd_service:
+      name: rngd
+      state: started
+      enabled: true
+
+  - name: Pre | Set timezone
+    community.general.timezone:
+      name: "{{ system_timezone }}"
+
+  - name: Pre | block
+    block:
+
+    - name: Pre | Install process accounting
+      ansible.builtin.apt:
+        name: acct
+        state: latest
+
+    - name: Pre | Start acct
+      ansbile.builtin.systemd_service:
+        name: acct
+        state: started
+      enabled: true
+
+    - name: Pre | Run accton
+      ansbile.builtin.command: /usr/sbin/accton on
+
+    when:
+      - ansible_os_family == "Debian"
+      - install_accounting is defined
+      - install_accounting 
+
+  - name: Pre | Install extra packages
+    ansible.builtin.dnf:
+      name: "{{ packages }}"
+      state: latest
+      update_cache: true
+    ignore_errors: true
+
+  - name: Pre | Update all packages
+    ansible.builtin.apt:
+      name: "*"
+      state: latest
+    ignore_errors: true
+
+  - name: Pre | Activate shell completion
+    ansible.builtin.lineinfile:
+    path: /root/.bashrc
+    line: source /etc/profile.d/bash_completion.sh
+    create: true
+
+  - name: Pre | Update HISTORY variable
+    ansible.builtin.lineinfile:
+    path: /root/.bashrc
+    line: 'HISTTIMEFORMAT="%d/%m/%y %T "'
+    create: true
+
+  - name: Pre | Update sudoers
+    ansible.builtin.lineinfile:
+    path: /etc/sudoers
+    regexp: '^#?\s*%wheel\s+ALL=\(ALL\)\s+ALL'
+    line: '%wheel    ALL=(ALL)    ALL'
+    validate: /usr/sbin/visudo -cf %s
+
+  roles:
+
+    - role: disable_ipv6
+      tags: disable_ipv6
+      when:
+        - disable_ipv6 is defined
+        - disable_ipv6
+
+    - role: harden_system
+      tags: harden_system
+      when:
+        - harden_system is defined
+        - harden_system
+
+    - role: harden_network
+      tags: harden_network
+      when:
+        - harden_network is defined
+        - harden_network
+
+    - role: harden_ssh
+      tags: harden_ssh
+      when:
+        - harden_ssh is defined
+        - harden_ssh
+
+    - role: install_http
+      tags: install_http
+      when:
+        - install_http is defined
+        - install_http
+
+    - role: install_java
+      tags: install_java
+      when:
+        - install_java is defined
+        - install_java
+    
+    - role: install_podman
+      tags: install_podman
+      when:
+        - install_podman is defined
+        - install_podman
+
+    - role: install_postfix
+      tags: install_postfix
+      when:
+        - install_postfix is defined
+        - install_postfix
+
+    - role: install_wazuh_server
+      tags: install_wazuh_server
+      when:
+        - install_wazuh_server is defined
+        - install_wazuh_server
+
+    - role: install_wazuh_client
+      tags: install_wazuh_client
+      when:
+        - install_wazuh_client is defined
+        - install_wazuh_client
+
+    - role: install_rsnapshot
+      tags: install_rsnapshot
+      when:
+        - install_rsnapshot is defined
+        - install_rsnapshot
+
+  tasks:
+
+  - name: Main | debug
+    ansible.builtin.debug:
+      var: ansible_distribution
+
+  post_tasks:
+
+    - name: Post | Make journald persistent
+      ansible.builtin.replace:
+        path: /etc/systemd/journald.conf
+        regexp: '^#Storage=auto'
+        replace: 'Storage=persistent'
+      notify: Post | Restart journald
+
+    - name: Post | Rebuild man-page database
+      ansible.builtin.command: mandb -c
+      
+    - name: Post | Gather package facts
+      ansible.builtin.package_facts:
+        manager: auto
+    
+    - name: Post | Update mlocate database
+      ansible.builtin.command:  /usr/bin/updatedb
+      when: "'mlocate' in ansible.facts.packages"
+
+  handlers:
+    - name: Post | Restart journald
+      ansible.builtin.systemd_service:
+      name: systemd-journald
+      state: restarted
+...
