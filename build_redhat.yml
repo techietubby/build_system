@@ -28,15 +28,19 @@
     ansible.builtin.debug:
       var: inventory_hostname
 
-  - name: stat
+  - name: Check host_vars/<target>/options.yml for each target host
     ansible.builtin.stat:
-      path: "{{ playbook_base_dir }}/host_vars/{{ ansible_hostname }}/options.yml"
+      path: "{{ playbook_base_dir }}/host_vars/{{ item }}/options.yml"
+    loop: "{{ query('inventory_hostnames', myhostname) }}"
     register: result
 
-  - name: Confirm host_vars/{{ ansible_hostname }}/options.yml exists
+  - name: Confirm host_vars/<target>/options.yml exists
     ansible.builtin.fail:
-      msg: FATAL ERROR - {{ playbook_base_dir }}/host_vars/{{ ansible_hostname }}/options.yml not found!
-    when: not result.stat.exists
+      msg: FATAL ERROR - {{ playbook_base_dir }}/host_vars/{{ item.item }}/options.yml not found!
+    loop: "{{ result.results }}"
+    loop_control:
+      label: "{{ item.item }}"
+    when: not item.stat.exists
 
   - name: Get installed collections
     delegate_to: localhost
@@ -102,8 +106,10 @@
       msg: Only RedHat family systems are supported.
     when: ansible_os_family != "RedHat"
 
-  - block:
+  - name: Pre | Configure SELinux
+    block:
       - name: Pre | Enable SELinux
+        ansible.posix.selinux:
           policy: targeted
           state: "{{ selinux_mode | default('permissive') }}"
         ignore_errors: true
@@ -117,25 +123,19 @@
   - name: Pre | Configure /etc/default/grub for text console
     ansible.builtin.blockinfile:
       path: /etc/default/grub
-      backup: no
-      block |
+      backup: false
+      block: |
         GRUB_CMDLINE_LINUX_DEFAULT="console=tty0 console=ttyS0"
         GRUB_TERMINAL="serial console"
 
   - name: Pre | Update grubby
     ansible.builtin.command: grubby --update-kernel=ALL --args="console=ttyS0"
 
-  - ansible.builtin.stat:
-      path: /sys/firmware/efi/efivars/
-    register: grub_efi
-  
+  # On EL9 and later, /boot/grub2/grub.cfg is the real config for both BIOS and
+  # UEFI; the EFI-partition grub.cfg is a stub that points to it and must not
+  # be overwritten by grub2-mkconfig.
   - name: Pre | Update bootloader
-    ansdible.builtin.command: /usr/sbin/grub2-mkconfig -o /boot/grub2/grub.cfg
-    when: grub_efi.stat.exists = False
-
-  - name: Pre | Update EFI bootloader
-    ansdible.builtin.command: /usr/sbin/grub2-mkconfig -o /boot/efi/EFI/redhat/grub.cfg
-    when: grub_efi.stat.exists = True
+    ansible.builtin.command: /usr/sbin/grub2-mkconfig -o /boot/grub2/grub.cfg
 
   - name: Pre | Update grubby (Enable auditd)
     ansible.builtin.command: grubby --update-kernel ALL --args 'audit=1'
@@ -144,7 +144,7 @@
     ansible.builtin.command: grubby --update-kernel ALL --args 'audit_backlog_limit=8192'
 
   - name: Pre | Enable ttyS0.service
-    ansbile.builtin.systemd_service:
+    ansible.builtin.systemd_service:
       name: serial-getty@ttyS0.service
       state: started
       enabled: true
@@ -155,7 +155,7 @@
       state: latest
 
   - name: Pre | Enable RNGD service
-    ansbile.builtin.systemd_service:
+    ansible.builtin.systemd_service:
       name: rngd
       state: started
       enabled: true
@@ -164,7 +164,7 @@
     community.general.timezone:
       name: "{{ system_timezone }}"
 
-  - name: Pre | block
+  - name: Pre | Process accounting
     block:
 
     - name: Pre | Install process accounting
@@ -173,10 +173,10 @@
         state: latest
 
     - name: Pre | Start psacct
-      ansbile.builtin.systemd_service:
+      ansible.builtin.systemd_service:
         name: psacct
         state: started
-      enabled: true
+        enabled: true
 
     when:
       - ansible_os_family == "RedHat"
@@ -233,22 +233,22 @@
 
   - name: Pre | Activate shell completion
     ansible.builtin.lineinfile:
-    path: /root/.bashrc
-    line: source /etc/profile.d/bash_completion.sh
-    create: true
+      path: /root/.bashrc
+      line: source /etc/profile.d/bash_completion.sh
+      create: true
 
   - name: Pre | Update HISTORY variable
     ansible.builtin.lineinfile:
-    path: /root/.bashrc
-    line: 'HISTTIMEFORMAT="%d/%m/%y %T "'
-    create: true
+      path: /root/.bashrc
+      line: 'HISTTIMEFORMAT="%d/%m/%y %T "'
+      create: true
 
   - name: Pre | Update sudoers
     ansible.builtin.lineinfile:
-    path: /etc/sudoers
-    regexp: '^#?\s*%wheel\s+ALL=\(ALL\)\s+ALL'
-    line: '%wheel    ALL=(ALL)    ALL'
-    validate: /usr/sbin/visudo -cf %s
+      path: /etc/sudoers
+      regexp: '^#?\s*%wheel\s+ALL=\(ALL\)\s+ALL'
+      line: '%wheel    ALL=(ALL)    ALL'
+      validate: /usr/sbin/visudo -cf %s
 
   roles:
 
@@ -326,11 +326,19 @@
 
   post_tasks:
 
+    - name: Post | Create journald drop-in directory
+      ansible.builtin.file:
+        path: /etc/systemd/journald.conf.d
+        state: directory
+        mode: '0755'
+
     - name: Post | Make journald persistent
-      ansible.builtin.replace:
-        path: /etc/systemd/journald.conf
-        regexp: '^#Storage=auto'
-        replace: 'Storage=persistent'
+      ansible.builtin.copy:
+        dest: /etc/systemd/journald.conf.d/persistent.conf
+        content: |
+          [Journal]
+          Storage=persistent
+        mode: '0644'
       notify: Post | Restart journald
 
     - name: Post | Rebuild man-page database
@@ -340,9 +348,9 @@
       ansible.builtin.package_facts:
         manager: auto
     
-    - name: Post | Update mlocate database
+    - name: Post | Update locate database
       ansible.builtin.command:  /usr/bin/updatedb
-      when: "'mlocate' in ansible.facts.packages"
+      when: "'mlocate' in ansible_facts.packages or 'plocate' in ansible_facts.packages"
     
     - name: Post | Safely restore SELinux labels
       ansible.builtin.command:  /sbin/fixfiles -f relabel
@@ -355,6 +363,6 @@
   handlers:
     - name: Post | Restart journald
       ansible.builtin.systemd_service:
-      name: systemd-journald
-      state: restarted
+        name: systemd-journald
+        state: restarted
 ...

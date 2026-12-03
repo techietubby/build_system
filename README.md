@@ -1,10 +1,12 @@
 # build_system
 
 Ansible playbooks for turning a freshly installed Linux server into a
-consistently configured one. There is one playbook per OS family:
+consistently configured one. There is one playbook per OS family, and a
+wrapper that picks the right one for each host:
 
 | Playbook | Target |
 |---|---|
+| `build.yml` | Any supported host; runs one of the two below based on `ansible_os_family` |
 | `build_redhat.yml` | Red Hat family (RHEL, AlmaLinux, Rocky, ...) |
 | `build_ubuntu.yml` | Debian family (Ubuntu, Debian, ...) |
 
@@ -14,13 +16,9 @@ The playbooks configure an existing, SSH-reachable host. They do not create VMs.
 
 **Work in progress: the build playbooks do not run yet.**
 
-- `build_redhat.yml` and `build_ubuntu.yml` currently fail
-  `ansible-playbook --syntax-check` with YAML errors.
-- `build_ubuntu.yml` still contains Red Hat-specific tasks (`dnf`, `grubby`,
-  `grub2-mkconfig`).
-- Most of the roles the playbooks reference are not in this repository yet;
-  see [Roles](#roles).
-- `build.yml`, `inventory.yml` and `requirements.yml` are empty placeholders.
+- Most of the roles the playbooks reference are not in this repository yet,
+  so `--syntax-check` fails until they are added; see [Roles](#roles).
+- `inventory.yml` and `requirements.yml` are empty placeholders.
 
 The rest of this document describes the intended behaviour.
 
@@ -32,14 +30,14 @@ The rest of this document describes the intended behaviour.
 2. **Pre-tasks, on the target**: check the OS family, then configure:
    - SELinux mode (Red Hat, optional)
    - serial console and bootloader, with kernel auditing arguments
-   - random number generator daemon (`rng-tools`)
+   - random number generator daemon (`rng-tools` on Red Hat, `rng-tools5` on Ubuntu)
    - timezone
    - process accounting (optional)
    - Plus, CRB and EPEL repositories (Red Hat, optional)
    - extra packages and a full package update
    - shell completion, history timestamps and sudoers
 3. **Roles**: optional features, each enabled by a variable of the same name.
-4. **Post-tasks**: persistent journald storage, man-page and `mlocate` database
+4. **Post-tasks**: persistent journald storage, man-page and `locate` database
    updates, and an SELinux relabel (Red Hat, optional).
 
 ## Requirements
@@ -72,8 +70,8 @@ The preflight check looks for collections in
    ```
 
 3. **Host options**: create `host_vars/<hostname>/options.yml`; see
-   [Configuration](#configuration). The preflight play runs on `localhost`, so it
-   currently looks for a file named after the *control node*, not the target.
+   [Configuration](#configuration). The preflight checks that this file exists
+   for every host matched by `myhostname`.
 
 4. **Vault**: both playbooks load `vault.yml`, which is encrypted and cannot be
    read without its password. Replace it with your own:
@@ -93,17 +91,20 @@ The preflight check looks for collections in
 
 ## Usage
 
-Select the target with `myhostname`:
+Select the target with `myhostname`, a host or group. `build.yml` gathers
+facts, then runs `build_redhat.yml` on Red Hat family hosts and
+`build_ubuntu.yml` on Debian family hosts; other families fail. You can also
+run either family playbook directly.
 
 ```bash
 # Check the syntax
-ansible-playbook build_redhat.yml --syntax-check -e myhostname=myserver
+ansible-playbook build.yml --syntax-check -e myhostname=myserver
 
 # Dry run
-ansible-playbook build_redhat.yml -e myhostname=myserver --check
+ansible-playbook build.yml -e myhostname=myserver --check
 
 # Build
-ansible-playbook build_redhat.yml -e myhostname=myserver
+ansible-playbook build.yml -e myhostname=myserver
 ```
 
 Each role has a tag matching its name, for use with `-t`.
@@ -170,6 +171,7 @@ removes Podman).
 .
 ├── ansible.cfg             Ansible settings
 ├── bashrc                  Vault password file environment variable
+├── build.yml               Picks the build playbook by OS family
 ├── build_redhat.yml        Red Hat family build
 ├── build_ubuntu.yml        Debian family build
 ├── group_vars/all/         Defaults for all hosts

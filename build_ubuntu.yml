@@ -28,15 +28,19 @@
     ansible.builtin.debug:
       var: inventory_hostname
 
-  - name: stat
+  - name: Check host_vars/<target>/options.yml for each target host
     ansible.builtin.stat:
-      path: "{{ playbook_base_dir }}/host_vars/{{ ansible_hostname }}/options.yml"
+      path: "{{ playbook_base_dir }}/host_vars/{{ item }}/options.yml"
+    loop: "{{ query('inventory_hostnames', myhostname) }}"
     register: result
 
-  - name: Confirm host_vars/{{ ansible_hostname }}/options.yml exists
+  - name: Confirm host_vars/<target>/options.yml exists
     ansible.builtin.fail:
-      msg: FATAL ERROR - {{ playbook_base_dir }}/host_vars/{{ ansible_hostname }}/options.yml not found!
-    when: not result.stat.exists
+      msg: FATAL ERROR - {{ playbook_base_dir }}/host_vars/{{ item.item }}/options.yml not found!
+    loop: "{{ result.results }}"
+    loop_control:
+      label: "{{ item.item }}"
+    when: not item.stat.exists
 
   - name: Get installed collections
     delegate_to: localhost
@@ -102,48 +106,39 @@
       msg: Only Debian family systems are supported.
     when: ansible_os_family != "Debian"
 
-  - name: Pre | Configure /etc/default/grub for text console
-    ansible.builtin.blockinfile:
-      path: /etc/default/grub
-      backup: no
-      block |
-        GRUB_CMDLINE_LINUX_DEFAULT="console=tty0 console=ttyS0"
+  # Ubuntu has no grubby: set the serial console and audit kernel arguments in
+  # a grub.d drop-in instead. Files in /etc/default/grub.d/ are read after
+  # /etc/default/grub, so this also wins over cloud-image defaults there.
+  - name: Pre | Configure GRUB for serial console and auditing
+    ansible.builtin.copy:
+      dest: /etc/default/grub.d/99-build-system.cfg
+      content: |
+        GRUB_CMDLINE_LINUX_DEFAULT="console=tty0 console=ttyS0 audit=1 audit_backlog_limit=8192"
         GRUB_TERMINAL="serial console"
+      mode: '0644'
+    register: grub_config
 
-  - name: Pre | Update grubby
-    ansible.builtin.command: grubby --update-kernel=ALL --args="console=ttyS0"
-
-  - ansible.builtin.stat:
-      path: /sys/firmware/efi/efivars/
-    register: grub_efi
-  
+  # update-grub writes /boot/grub/grub.cfg, which is used for both BIOS and UEFI.
   - name: Pre | Update bootloader
-    ansdible.builtin.command: /usr/sbin/grub2-mkconfig -o /boot/grub2/grub.cfg
-    when: grub_efi.stat.exists = False
-
-  - name: Pre | Update EFI bootloader
-    ansdible.builtin.command: /usr/sbin/grub2-mkconfig -o /boot/efi/EFI/redhat/grub.cfg
-    when: grub_efi.stat.exists = True
-
-  - name: Pre | Update grubby (Enable auditd)
-    ansible.builtin.command: grubby --update-kernel ALL --args 'audit=1'
-
-  - name: Pre | Update grubby (Set audit backlog limit to 8192)
-    ansible.builtin.command: grubby --update-kernel ALL --args 'audit_backlog_limit=8192'
+    ansible.builtin.command: /usr/sbin/update-grub
+    when: grub_config is changed
 
   - name: Pre | Enable ttyS0.service
-    ansbile.builtin.systemd_service:
+    ansible.builtin.systemd_service:
       name: serial-getty@ttyS0.service
       state: started
       enabled: true
 
+  # On Ubuntu, rng-tools5 provides rngd.service (the rng-tools package is a
+  # transitional package for rng-tools-debian, which uses a different unit name).
   - name: Pre | Install RNG tools
-    ansible.builtin.dnf:
-      name: rng-tools
+    ansible.builtin.apt:
+      name: rng-tools5
       state: latest
+      update_cache: true
 
   - name: Pre | Enable RNGD service
-    ansbile.builtin.systemd_service:
+    ansible.builtin.systemd_service:
       name: rngd
       state: started
       enabled: true
@@ -152,7 +147,7 @@
     community.general.timezone:
       name: "{{ system_timezone }}"
 
-  - name: Pre | block
+  - name: Pre | Process accounting
     block:
 
     - name: Pre | Install process accounting
@@ -161,13 +156,13 @@
         state: latest
 
     - name: Pre | Start acct
-      ansbile.builtin.systemd_service:
+      ansible.builtin.systemd_service:
         name: acct
         state: started
-      enabled: true
+        enabled: true
 
     - name: Pre | Run accton
-      ansbile.builtin.command: /usr/sbin/accton on
+      ansible.builtin.command: /usr/sbin/accton on
 
     when:
       - ansible_os_family == "Debian"
@@ -175,7 +170,7 @@
       - install_accounting 
 
   - name: Pre | Install extra packages
-    ansible.builtin.dnf:
+    ansible.builtin.apt:
       name: "{{ packages }}"
       state: latest
       update_cache: true
@@ -183,28 +178,28 @@
 
   - name: Pre | Update all packages
     ansible.builtin.apt:
-      name: "*"
-      state: latest
+      upgrade: dist
+      update_cache: true
     ignore_errors: true
 
   - name: Pre | Activate shell completion
     ansible.builtin.lineinfile:
-    path: /root/.bashrc
-    line: source /etc/profile.d/bash_completion.sh
-    create: true
+      path: /root/.bashrc
+      line: source /etc/profile.d/bash_completion.sh
+      create: true
 
   - name: Pre | Update HISTORY variable
     ansible.builtin.lineinfile:
-    path: /root/.bashrc
-    line: 'HISTTIMEFORMAT="%d/%m/%y %T "'
-    create: true
+      path: /root/.bashrc
+      line: 'HISTTIMEFORMAT="%d/%m/%y %T "'
+      create: true
 
   - name: Pre | Update sudoers
     ansible.builtin.lineinfile:
-    path: /etc/sudoers
-    regexp: '^#?\s*%wheel\s+ALL=\(ALL\)\s+ALL'
-    line: '%wheel    ALL=(ALL)    ALL'
-    validate: /usr/sbin/visudo -cf %s
+      path: /etc/sudoers
+      regexp: '^#?\s*%sudo\s+ALL=\(ALL(:ALL)?\)\s+ALL'
+      line: '%sudo    ALL=(ALL:ALL)    ALL'
+      validate: /usr/sbin/visudo -cf %s
 
   roles:
 
@@ -282,11 +277,19 @@
 
   post_tasks:
 
+    - name: Post | Create journald drop-in directory
+      ansible.builtin.file:
+        path: /etc/systemd/journald.conf.d
+        state: directory
+        mode: '0755'
+
     - name: Post | Make journald persistent
-      ansible.builtin.replace:
-        path: /etc/systemd/journald.conf
-        regexp: '^#Storage=auto'
-        replace: 'Storage=persistent'
+      ansible.builtin.copy:
+        dest: /etc/systemd/journald.conf.d/persistent.conf
+        content: |
+          [Journal]
+          Storage=persistent
+        mode: '0644'
       notify: Post | Restart journald
 
     - name: Post | Rebuild man-page database
@@ -296,13 +299,13 @@
       ansible.builtin.package_facts:
         manager: auto
     
-    - name: Post | Update mlocate database
+    - name: Post | Update locate database
       ansible.builtin.command:  /usr/bin/updatedb
-      when: "'mlocate' in ansible.facts.packages"
+      when: "'mlocate' in ansible_facts.packages or 'plocate' in ansible_facts.packages"
 
   handlers:
     - name: Post | Restart journald
       ansible.builtin.systemd_service:
-      name: systemd-journald
-      state: restarted
+        name: systemd-journald
+        state: restarted
 ...
