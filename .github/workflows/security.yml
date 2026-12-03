@@ -34,19 +34,28 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Runs the KICS Docker image directly. checkmarx/kics-github-action@v2
+      # completes the scan but then fails in its Node.js post-processing step
+      # (GLIBC_2.44 not found in the action's container).
       - name: Run KICS
-        uses: checkmarx/kics-github-action@v2
-        with:
-          path: .
-          platform_type: ansible
-          output_path: kics-results
-          output_formats: sarif
-          fail_on: high
-          enable_comments: false
+        run: |
+          mkdir -p kics-results
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            -v "${{ github.workspace }}:/path" \
+            checkmarx/kics:v2.1.19 scan \
+              --path /path \
+              --exclude-paths /path/kics-results \
+              --type ansible \
+              --output-path /path/kics-results \
+              --report-formats sarif,json \
+              --fail-on high \
+              --disable-full-descriptions \
+              --ci
 
       - name: Upload SARIF to code scanning
         if: always()
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: kics-results/results.sarif
           category: kics
