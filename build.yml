@@ -1,0 +1,43 @@
+---
+# Wrapper: runs build_redhat.yml or build_ubuntu.yml depending on the target's
+# ansible_os_family.
+#
+# Usage:
+#   ansible-playbook build.yml -e myhostname=<host-or-group>
+#
+# import_playbook is static, so the choice can't be made with a simple
+# include. Instead, facts are gathered first and each host is put into an
+# os_<family> group; each import then carries a `when` that is applied to
+# every task in that playbook. The pre-flight play in each build playbook
+# runs on localhost, so it runs whenever at least one target belongs to
+# that family.
+
+- name: Detect OS family of target hosts
+  hosts: "{{ myhostname }}"
+  gather_facts: true
+  become: false
+  tasks:
+
+    - name: Fail if OS family is not supported
+      ansible.builtin.fail:
+        msg: >-
+          Unsupported OS family '{{ ansible_os_family }}' on {{ inventory_hostname }}.
+          Only RedHat and Debian families are supported.
+      when: ansible_os_family not in ['RedHat', 'Debian']
+
+    - name: Group hosts by OS family
+      ansible.builtin.group_by:
+        key: "os_{{ ansible_os_family }}"
+
+- name: Build RedHat family hosts
+  ansible.builtin.import_playbook: build_redhat.yml
+  when: >-
+    (inventory_hostname in groups['os_RedHat'] | default([]))
+    or (inventory_hostname == 'localhost' and groups['os_RedHat'] | default([]) | length > 0)
+
+- name: Build Debian family hosts
+  ansible.builtin.import_playbook: build_ubuntu.yml
+  when: >-
+    (inventory_hostname in groups['os_Debian'] | default([]))
+    or (inventory_hostname == 'localhost' and groups['os_Debian'] | default([]) | length > 0)
+...

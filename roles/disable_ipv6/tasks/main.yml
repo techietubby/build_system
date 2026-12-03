@@ -6,4 +6,5 @@
            net.ipv6.conf.all.disable_ipv6 = 1
            net.ipv6.conf.default.disable_ipv6 = 1
     create: true
+    mode: '0644'
 ...
