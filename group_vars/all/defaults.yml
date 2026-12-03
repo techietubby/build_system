@@ -1,2 +1,2 @@
 ---
-playbook_base_dir: /root/ansible/build_system
+playbook_base_dir: "{{ playbook_dir }}"
