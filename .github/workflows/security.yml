@@ -34,6 +34,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Excluded query c6473dae-8477-4119-88b7-b909b435ce7b ("Logging of
+      # Sensitive Data In Defaults") demands no_log = True globally in
+      # ansible.cfg, which would hide every task's output. Sensitive tasks
+      # should set no_log: true individually instead.
+      #
       # Runs the KICS Docker image directly. checkmarx/kics-github-action@v2
       # completes the scan but then fails in its Node.js post-processing step
       # (GLIBC_2.44 not found in the action's container).
@@ -50,6 +55,7 @@ jobs:
               --output-path /path/kics-results \
               --report-formats sarif,json \
               --fail-on high \
+              --exclude-queries c6473dae-8477-4119-88b7-b909b435ce7b \
               --disable-full-descriptions \
               --ci
 
