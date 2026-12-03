@@ -58,8 +58,9 @@ The preflight check looks for collections in
 
 ## Setup
 
-1. **Base directory**: set `playbook_base_dir` in `group_vars/all/defaults.yml`
-   to the path of your checkout.
+1. **Base directory**: `playbook_base_dir` in `group_vars/all/defaults.yml`
+   defaults to `{{ playbook_dir }}`, the directory the playbook runs from.
+   Change it only if the playbooks live somewhere other than the checkout.
 
 2. **Inventory**: `ansible.cfg` uses `./inventory`, which is ignored by Git.
    Create it with your own hosts:
